@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-20
+
+### Changed
+
+- Dependency and CI updates (Dependabot).
+
 ## [0.1.0] - 2026-10-03
 
 ### Added
@@ -30,5 +36,6 @@ All notable changes to this project are documented here. The format follows
   hints, retries with backoff.
 - Agent skill (`skills/tempo/SKILL.md`) and Claude Code plugin marketplace manifest.
 
-[Unreleased]: https://github.com/lore2601/tempo-jira-cli/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/lore2601/tempo-jira-cli/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/lore2601/tempo-jira-cli/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/lore2601/tempo-jira-cli/releases/tag/v0.1.0
