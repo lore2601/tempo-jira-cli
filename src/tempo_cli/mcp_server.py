@@ -1,4 +1,4 @@
-"""MCP bridge: exposes selected ``tempo`` commands as tools of a stdio MCP server.
+"""MCP bridge: exposes selected ``tempo`` commands as tools of an MCP server.
 
 Tool schemas are derived from the click commands, so they cannot drift from the CLI. Every
 call runs the CLI itself in a child process (``python -m tempo_cli --format json ...``): policy,
@@ -6,7 +6,8 @@ validation, ``--dry-run``/``--yes`` and exit codes are exactly those of the comm
 nothing a command prints can corrupt the protocol stream.
 
 Which commands are exposed is an explicit list in ``mcp_tools.py``. The ``mcp`` package is an
-optional extra: this module imports it only when a server is built.
+optional extra: this module imports it only when a server is built. This module serves over
+stdio; ``mcp_http.py`` serves the same tools over HTTP.
 """
 
 from __future__ import annotations
@@ -27,6 +28,8 @@ if TYPE_CHECKING:
 PROG = "tempo"
 MODULE = "tempo_cli"
 TOOL_PREFIX = "tempo"
+ENV_PREFIX = "TEMPO"
+MAX_PARALLEL = 8  # child processes at the same time
 
 FIELDS_HELP = "Comma-separated output fields to keep (dotted paths allowed), to save tokens."
 CONFIRM_NOTE = (
@@ -302,57 +305,68 @@ async def run_cli(
     return Outcome(texts or ["(no output)"], done.returncode != 0)
 
 
-# ------------------------------------------------------------------------------- server
+# --------------------------------------------------------------------------- dispatcher
 
 
-def build_server(
-    root: click.Command,
-    tools: Sequence[Tool],
-    *,
-    version: str,
-    instructions: str,
-    read_only: bool = False,
-    read_only_env: str | None = None,
-    serial_reads: bool = False,
-    timeout: float = 120,
-) -> Server[Any]:
-    """An MCP server for ``tools``. Raises ImportError without the ``mcp`` extra."""
-    import anyio
+class Dispatcher:
+    """Runs tool calls. Shared by the stdio server and the HTTP one (``mcp_http.py``)."""
+
+    def __init__(
+        self,
+        root: click.Command,
+        tools: Sequence[Tool],
+        *,
+        read_only: bool = False,
+        read_only_env: str | None = None,
+        serial_reads: bool = False,
+        timeout: float = 120,
+    ) -> None:
+        import anyio
+
+        self.root = root
+        self.tools = {t.name: t for t in tools if not read_only or t.access == "read"}
+        self.catalog = tool_catalog(root, tools, read_only=read_only)
+        self.serial_reads = serial_reads
+        self.timeout = timeout
+        # The secrets that protect the HTTP server are of no use to the commands.
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(f"{ENV_PREFIX}_MCP_")}
+        if read_only and read_only_env:
+            self.env[read_only_env] = "1"
+        # Clients may call tools in parallel. Writes go one at a time, so that duplicate and limit
+        # checks see the previous write; reads too when they share server-side session state.
+        self._lock = anyio.Lock()
+        self._slots = anyio.CapacityLimiter(MAX_PARALLEL)
+
+    async def call(self, name: str, arguments: Mapping[str, Any]) -> Outcome:
+        tool = self.tools.get(name)
+        if tool is None:
+            return _failure("unknownTool", f"Unknown tool: {name}")
+        try:
+            argv, stdin = build_argv(tool, find_command(self.root, tool.command), arguments)
+        except ArgumentError as exc:
+            return _failure("invalidArgument", str(exc))
+        writes = tool.access != "read"
+        async with self._lock if writes or self.serial_reads else self._slots:
+            return await run_cli(argv, stdin, env=self.env, timeout=self.timeout, writes=writes)
+
+
+# ------------------------------------------------------------------------- stdio server
+
+
+def build_server(dispatcher: Dispatcher, *, version: str, instructions: str) -> Server[Any]:
+    """The MCP server used over stdio."""
     from mcp import types
     from mcp.server.lowlevel import Server
 
-    listing = [
-        types.Tool.model_validate(entry) for entry in tool_catalog(root, tools, read_only=read_only)
-    ]
-    by_name = {t.name: t for t in tools if not read_only or t.access == "read"}
-    env = dict(os.environ)
-    if read_only and read_only_env:
-        env[read_only_env] = "1"
-    # Clients may call tools in parallel. Writes go one at a time, so that duplicate and limit
-    # checks see the previous write; reads too when they share server-side session state.
-    lock = anyio.Lock()
+    listing = [types.Tool.model_validate(entry) for entry in dispatcher.catalog]
 
     async def list_tools(_ctx: Any, _params: Any) -> types.ListToolsResult:
         return types.ListToolsResult(tools=listing)
 
     async def call_tool(_ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
-        outcome = await call(params.name, params.arguments or {})
+        outcome = await dispatcher.call(params.name, params.arguments or {})
         content: list[Any] = [types.TextContent(type="text", text=t) for t in outcome.texts]
         return types.CallToolResult(content=content, is_error=outcome.is_error)
-
-    async def call(name: str, arguments: Mapping[str, Any]) -> Outcome:
-        tool = by_name.get(name)
-        if tool is None:
-            return _failure("unknownTool", f"Unknown tool: {name}")
-        try:
-            argv, stdin = build_argv(tool, find_command(root, tool.command), arguments)
-        except ArgumentError as exc:
-            return _failure("invalidArgument", str(exc))
-        writes = tool.access != "read"
-        if writes or serial_reads:
-            async with lock:
-                return await run_cli(argv, stdin, env=env, timeout=timeout, writes=writes)
-        return await run_cli(argv, stdin, env=env, timeout=timeout, writes=False)
 
     return Server(
         PROG,

@@ -10,6 +10,9 @@ All notable changes to this project are documented here. The format follows
 
 - MCP mode: `tempo mcp` serves the CLI as a stdio MCP server for Claude, Codex, Antigravity,
   Gemini CLI and other clients, with `--read-only`. It needs the new `mcp` extra. See `docs/mcp.md`.
+- Remote MCP server: `tempo mcp --http` serves the same tools over HTTP with FastMCP, protected by a
+  token or by Google/GitHub sign-in limited to listed accounts. It needs the new `remote` extra; a
+  `Dockerfile` is included. See `docs/mcp-remote.md`.
 
 ## [0.1.1] - 2026-12-20
 

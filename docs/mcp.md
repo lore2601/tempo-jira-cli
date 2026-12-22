@@ -2,6 +2,8 @@
 
 `tempo mcp` turns the CLI into a [Model Context Protocol](https://modelcontextprotocol.io/) server, so an AI application can call it as a set of tools, without a shell. It works with Claude Code, Claude Desktop, OpenAI Codex, Google Antigravity, Gemini CLI, Cursor, VS Code and any other client that starts local (stdio) servers.
 
+To reach it from claude.ai, ChatGPT or another computer, run it on a server: see [mcp-remote.md](mcp-remote.md).
+
 - [CLI or MCP?](#cli-or-mcp)
 - [Install](#install)
 - [Connect a client](#connect-a-client): [Claude Code](#claude-code) · [Claude Desktop](#claude-desktop) · [OpenAI Codex](#openai-codex) · [Google Antigravity](#google-antigravity) · [Gemini CLI](#gemini-cli) · [Cursor, VS Code, others](#cursor-vs-code-and-others)
@@ -126,7 +128,7 @@ approval_mode = "prompt"      # always ask before this one; repeat for the other
 
 `enabled_tools` and `disabled_tools` (lists of tool names) choose what the model sees. A trusted project can have its own `.codex/config.toml`. Reference: [Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp).
 
-ChatGPT on the web only connects to remote servers over HTTP. This one is local, on purpose: your Tempo and Jira tokens stay on your computer.
+ChatGPT on the web only connects to remote servers over HTTP: see [mcp-remote.md](mcp-remote.md). In the local mode your Tempo and Jira tokens stay on your computer.
 
 ### Google Antigravity
 
@@ -217,6 +219,7 @@ client (Claude, Codex, ...)  ──stdio, JSON-RPC──▶  tempo mcp  ──ch
 | `--read-only` | Expose only the reading tools, and block writes |
 | `--timeout SECONDS` | Stop a call after this long (default 120) |
 | `--list-tools` | Print the tools as JSON and exit |
+| `--http`, `--host`, `--port` | Serve over HTTP: see [mcp-remote.md](mcp-remote.md) |
 
 ## Safety
 

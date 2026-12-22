@@ -23,6 +23,11 @@ The main risks are:
   protection, the project allowlist and read-only mode. Bypasses of these controls are
   in scope.
 - **Injection** through arguments (issue keys, ids, JQL fragments) into request URLs.
+- **The remote MCP server** (`tempo mcp --http`, optional). It runs on a machine you choose and
+  gives whoever passes its authentication access to everything the tools can do: timesheets, and
+  logging hours as you. It refuses to listen beyond localhost without a token or OAuth, OAuth
+  admits only listed accounts, and its secrets are not passed to the commands. Ways around these
+  checks are in scope. See `docs/mcp-remote.md`.
 
 Out of scope: issues in the Tempo or Jira APIs themselves, and a compromised local user
 account.

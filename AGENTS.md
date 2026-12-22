@@ -21,3 +21,4 @@
 - Never add network calls to unit tests. Mock them with `responses` (see `tests/conftest.py`).
 - Keep `skills/tempo/SKILL.md` and `README.md` in sync with the command surface.
 - MCP mode: `mcp_server.py` is the generic bridge (keep it identical, names aside, in the sibling CLIs) and `mcp_tools.py` the list of tools. A new command must be added to `TOOLS` or, with a reason, to `EXCLUDED`: a test fails otherwise. Never expose a parameter that reads or writes local files, and update the tables in `docs/mcp.md`. The `mcp` package stays an optional extra: import it only inside functions of `mcp_server.py`.
+- Remote MCP: `mcp_http.py` serves the same tools over HTTP (FastMCP, `remote` extra). Keep it identical, names aside, in the sibling CLIs, and import it only inside `mcp_cmd.py`. It must never start without authentication on an address other than localhost, and OAuth must always check the list of allowed accounts. Document changes in `docs/mcp-remote.md`.

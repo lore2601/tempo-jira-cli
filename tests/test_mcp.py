@@ -93,9 +93,15 @@ def test_list_tools_prints_the_catalog(capsys: pytest.CaptureFixture[str]) -> No
 def test_missing_extra_is_explained(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setitem(sys.modules, "mcp", None)
-    assert run(["--format", "json", "mcp"]) == 2
-    assert json.loads(capsys.readouterr().err)["error"]["reason"] == "missingDependency"
+    for module in ("mcp", "mcp.server.lowlevel", "fastmcp"):
+        monkeypatch.setitem(sys.modules, module, None)
+    monkeypatch.delitem(sys.modules, "tempo_cli.mcp_http", raising=False)
+    monkeypatch.delattr("tempo_cli.mcp_http", raising=False)
+    for flags, extra in (([], "mcp]"), (["--http"], "remote]")):
+        assert run(["--format", "json", "mcp", *flags]) == 2
+        error = json.loads(capsys.readouterr().err)["error"]
+        assert error["reason"] == "missingDependency"
+        assert extra in error["hint"]
 
 
 # ------------------------------------------------------------------------------ arguments
