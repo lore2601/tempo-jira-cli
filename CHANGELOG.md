@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- MCP mode: `tempo mcp` serves the CLI as a stdio MCP server for Claude, Codex, Antigravity,
+  Gemini CLI and other clients, with `--read-only`. It needs the new `mcp` extra. See `docs/mcp.md`.
+
 ## [0.1.1] - 2026-12-20
 
 ### Changed

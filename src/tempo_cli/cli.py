@@ -80,6 +80,7 @@ def _register() -> None:
         config_cmd,
         issues,
         log,
+        mcp_cmd,
         schema,
         summary,
         worklogs,
@@ -96,6 +97,7 @@ def _register() -> None:
         approvals,
         api,
         config_cmd,
+        mcp_cmd,
         schema,
     ):
         cli.add_command(module.group)

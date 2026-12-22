@@ -31,6 +31,8 @@ dependencies = ["click>=8.1", "requests>=2.31"]
 
 [project.optional-dependencies]
 keyring = ["keyring>=25"]
+# Needed only by `tempo mcp` (MCP server mode).
+mcp = ["mcp>=2,<3"]
 
 [project.scripts]
 tempo = "tempo_cli.__main__:main"
@@ -43,6 +45,7 @@ Changelog = "https://github.com/lore2601/tempo-jira-cli/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
+  "mcp>=2,<3",
   "pytest>=8.2",
   "pytest-cov>=5.0",
   "responses>=0.25",

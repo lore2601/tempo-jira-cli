@@ -2,6 +2,8 @@
 
 Logging hours is a good job for a coding agent. It already knows which issue it worked on, and it can turn a short list like "2h review on PROJ-12, rest on PROJ-40" into correct worklogs. `tempo` gives it a safe, predictable interface for this.
 
+This page is about agents that run shell commands. For clients that use tools instead (Claude Desktop, Codex, Antigravity...), see [mcp.md](mcp.md).
+
 ## Contract
 
 | Feature | Detail |

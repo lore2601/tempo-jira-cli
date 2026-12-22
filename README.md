@@ -84,6 +84,7 @@ If your Tempo data lives in a regional cluster, add `--region eu` or `--region u
 | `tempo api METHOD PATH [--jira] [-p JSON] [-b JSON]` | Any Tempo (or Jira) REST endpoint |
 | `tempo auth login\|status\|logout` | Credentials |
 | `tempo config show\|init` | Effective policy and file locations |
+| `tempo mcp [--read-only]` | Run as an [MCP server](docs/mcp.md) |
 | `tempo schema [COMMAND]` | Every command, option and exit code as JSON |
 
 Periods: `today`, `yesterday`, `week`, `last-week`, `month`, `last-month`. Weeks start on Monday. Run `tempo COMMAND --help` for every option.
@@ -138,6 +139,18 @@ Configure them in `~/.config/tempo-cli/config.toml` (`tempo config init` writes 
 - Typical prompt: *"Log today's work: 2h on PROJ-12 (code review), the rest on PROJ-40, then show me what's missing this week."* The agent runs `tempo issues list --preset recent`, previews with `--dry-run`, asks you, then logs with `--yes`.
 
 See [docs/agents.md](docs/agents.md) for permission rules and recipes.
+
+## MCP server
+
+The same commands are available as an [MCP](https://modelcontextprotocol.io/) server, for Claude Code, Claude Desktop, OpenAI Codex, Google Antigravity, Gemini CLI, Cursor and other clients:
+
+```bash
+pipx install --force "tempo-jira-cli[mcp]"
+claude mcp add --scope user tempo -- tempo mcp      # Claude Code
+codex mcp add tempo -- tempo mcp                    # OpenAI Codex
+```
+
+Writing tools keep the same policy and need `yes=true`; `tempo mcp --read-only` leaves them out. **[docs/mcp.md](docs/mcp.md)** has the setup for every client, the list of tools and how it works.
 
 ## Configuration reference
 
