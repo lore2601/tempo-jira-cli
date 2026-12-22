@@ -1,8 +1,11 @@
-"""MCP over HTTP: who may connect, and that the tools are the same as over stdio."""
+"""MCP over HTTP: who may connect, and that everybody acts only with their own credentials."""
 
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import anyio
@@ -23,6 +26,7 @@ OAUTH = {
     "TEMPO_MCP_ALLOWED_USERS": "Me@example.com, other@example.com",
     "TEMPO_MCP_PUBLIC_URL": URL,
 }
+SERVE = {"TEMPO_MCP_TOKEN": TOKEN}
 HEADERS = {"Accept": "application/json, text/event-stream", "Host": "mcp.example.com"}
 
 
@@ -37,13 +41,17 @@ def rpc(
     async def main() -> list[httpx2.Response]:
         settings = RemoteSettings.from_env(env)
         dispatcher = mcp_server.Dispatcher(
-            cli, mcp_tools.TOOLS, read_only=read_only, read_only_env=mcp_tools.READ_ONLY_ENV
+            cli,
+            mcp_tools.TOOLS,
+            remote=mcp_tools.REMOTE,
+            read_only=read_only,
+            read_only_env=mcp_tools.READ_ONLY_ENV,
         )
         server = mcp_http.build_http_server(
             dispatcher,
             version="1",
             instructions=mcp_tools.INSTRUCTIONS,
-            auth=mcp_http.build_auth(settings),
+            auth=mcp_http.build_auth(settings, mcp_tools.REMOTE, read_only=read_only),
         )
         app = server.http_app(json_response=True, **mcp_http.app_options(settings))
         transport = httpx2.ASGITransport(app=app)
@@ -71,18 +79,21 @@ def oauth_state(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
 # ------------------------------------------------------------------------------- settings
 
 
+def check(env: dict[str, str], host: str) -> None:
+    mcp_http.check_exposure(RemoteSettings.from_env(env), host, mcp_tools.REMOTE)
+
+
 def test_no_authentication_only_on_this_computer() -> None:
-    nothing = RemoteSettings.from_env({})
     for host in ("127.0.0.1", "::1", "localhost"):
-        mcp_http.check_exposure(nothing, host)
+        check({}, host)
     for host in (ANYWHERE, "::", "192.168.1.5", "example.com", ""):
         with pytest.raises(RemoteConfigError, match="without authentication"):
-            mcp_http.check_exposure(nothing, host)
+            check({}, host)
     # A public address means a proxy or a tunnel in front of localhost.
-    published = RemoteSettings.from_env({"TEMPO_MCP_PUBLIC_URL": URL})
     with pytest.raises(RemoteConfigError, match="without authentication"):
-        mcp_http.check_exposure(published, "127.0.0.1")
-    mcp_http.check_exposure(RemoteSettings.from_env({"TEMPO_MCP_TOKEN": TOKEN}), ANYWHERE)
+        check({"TEMPO_MCP_PUBLIC_URL": URL}, "127.0.0.1")
+    check({"TEMPO_MCP_TOKEN": TOKEN}, ANYWHERE)
+    check(OAUTH, ANYWHERE)
 
 
 @pytest.mark.parametrize(
@@ -112,13 +123,15 @@ def test_command_refuses_an_open_server(
 
 def test_command_serves(monkeypatch: pytest.MonkeyPatch) -> None:
     served: list[Any] = []
-    monkeypatch.setenv("TEMPO_MCP_TOKEN", TOKEN)
+    for name, value in SERVE.items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setattr(mcp_http, "serve_http", lambda *a, **kw: served.append((a, kw)))
     assert run(["mcp", "--http", "--host", ANYWHERE, "--port", "9000"]) == 0
     (dispatcher, settings), options = served[0]
-    assert settings.token == TOKEN
+    assert settings.authenticated
     assert (options["host"], options["port"]) == (ANYWHERE, 9000)
-    assert "TEMPO_MCP_TOKEN" not in dispatcher.env
+    assert dispatcher.remote is mcp_tools.REMOTE
+    assert not [name for name in dispatcher.env if name.startswith("TEMPO_MCP_")]
 
 
 # ------------------------------------------------------------------------- authentication
@@ -168,7 +181,7 @@ def test_oauth_only_admits_listed_users(
     env = {**OAUTH, "TEMPO_MCP_OAUTH": provider, "TEMPO_MCP_ALLOWED_USERS": users}
 
     async def main() -> Any:
-        auth = mcp_http.build_auth(RemoteSettings.from_env(env))
+        auth = mcp_http.build_auth(RemoteSettings.from_env(env), mcp_tools.REMOTE)
         assert auth is not None
         return await auth.verify_token("anything")
 
@@ -188,18 +201,19 @@ def test_host_and_origin_are_checked(header: str, value: str, status: int) -> No
 # ---------------------------------------------------------------------------------- tools
 
 
-def test_same_tools_as_stdio() -> None:
+def test_tools() -> None:
     auth = {"Authorization": f"Bearer {TOKEN}"}
+    served = [t for t in mcp_tools.TOOLS if t.command not in mcp_tools.REMOTE.local_only]
     listed, unknown, invalid = rpc(
         {"TEMPO_MCP_TOKEN": TOKEN},
         [
             ("tools/list", {}),
             ("tools/call", {"name": "tempo_mcp", "arguments": {}}),
-            ("tools/call", {"name": mcp_tools.TOOLS[0].name, "arguments": {"nope": 1}}),
+            ("tools/call", {"name": served[0].name, "arguments": {"nope": 1}}),
         ],
         auth,
     )
-    catalog = mcp_server.tool_catalog(cli, mcp_tools.TOOLS)
+    catalog = mcp_server.tool_catalog(cli, served)
     tools = {t["name"]: t for t in listed.json()["result"]["tools"]}
     assert set(tools) == {t["name"] for t in catalog}
     for expected in catalog:
@@ -209,6 +223,75 @@ def test_same_tools_as_stdio() -> None:
     result = invalid.json()["result"]
     assert result["isError"]
     assert json.loads(result["content"][0]["text"])["error"]["reason"] == "invalidArgument"
+
+
+# ---------------------------------------------------------------------------- credentials
+
+
+def recorded(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
+    """Record the environment of the commands instead of running them."""
+    seen: list[dict[str, str]] = []
+
+    async def fake(_argv: Any, _stdin: Any, *, env: Mapping[str, str], **_: Any) -> Any:
+        for name in mcp_tools.REMOTE.private_dirs:
+            assert list(Path(env[name]).iterdir()) == []
+        seen.append(dict(env))
+        await anyio.sleep(0.01)
+        return mcp_server.Outcome(["{}"], False)
+
+    monkeypatch.setattr(mcp_server, "run_cli", fake)
+    return seen
+
+
+def test_stored_credentials_never_reach_the_commands(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen = recorded(monkeypatch)
+    source = "".join(p.read_text("utf-8") for p in Path(mcp_server.__file__).parent.rglob("*.py"))
+    names = set(re.findall(r"\b(?:TEMPO|JIRA)_[A-Z_]+[A-Z]\b", source))
+    assert len(names) > 5
+    for name in names:
+        monkeypatch.setenv(name, "OWNER")
+    remote = mcp_tools.REMOTE
+    dispatcher = mcp_server.Dispatcher(cli, mcp_tools.TOOLS, remote=remote)
+    own = dict.fromkeys(remote.credentials, "CALLER")
+
+    async def main() -> None:
+        for name in dispatcher.tools:
+            command = mcp_server.find_command(cli, dispatcher.tools[name].command)
+            schema = mcp_server.input_schema(dispatcher.tools[name], command)
+            arguments = dict.fromkeys(schema.get("required", []), "1")
+            await dispatcher.call(name, arguments, own)
+
+    anyio.run(main)
+    assert seen
+    for env in seen:
+        assert {k for k, v in env.items() if v == "OWNER"} <= set(remote.keep)
+        assert {k for k, v in env.items() if v == "CALLER"} == remote.credentials
+    assert len({env[remote.private_dirs[0]] for env in seen}) == len(seen)
+    # What is let through is only settings.
+    secret = re.compile("TOKEN$|SECRET|COOKIE|SESSION|PASSWORD|CREDENTIAL|EMAIL|ACCOUNT_ID|_FILE$")
+    assert not [name for name in remote.keep if secret.search(name)]
+
+
+def test_each_caller_uses_their_own_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = recorded(monkeypatch)
+    call = ("tools/call", {"name": "tempo_auth_status", "arguments": {}})
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    headers = mcp_tools.REMOTE.headers
+    for user in ("ann", "bob"):
+        mine = {name: f"{user} {name}" for name in headers}
+        response = rpc({"TEMPO_MCP_TOKEN": TOKEN}, [call], {**auth, **mine})[0]
+        assert not response.json()["result"].get("isError")
+        assert {var: seen[-1][var] for var in headers.values()} == {
+            var: f"{user} {name}" for name, var in headers.items()
+        }
+    for missing in mcp_tools.REMOTE.required_headers:
+        mine = {name: "x" for name in headers if name != missing}
+        result = rpc({"TEMPO_MCP_TOKEN": TOKEN}, [call], {**auth, **mine})[0].json()["result"]
+        assert result["isError"]
+        assert "credentialsRequired" in result["content"][0]["text"]
+    assert len(seen) == 2
 
 
 def test_read_only() -> None:

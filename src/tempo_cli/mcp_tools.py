@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from tempo_cli.mcp_server import JsonStdin, Tool
+from tempo_cli.mcp_server import JsonStdin, Remote, Tool
 
 READ_ONLY_ENV = "TEMPO_READ_ONLY"
 SERIAL_READS = False
@@ -89,6 +89,28 @@ TOOLS = (
     Tool("approvals status"),
     Tool("approvals reviewers"),
     Tool("approvals submit", "write"),
+)
+
+REMOTE = Remote(
+    prefixes=("TEMPO_", "JIRA_"),
+    keep=(
+        "TEMPO_READ_ONLY",
+        "TEMPO_ALLOW_PROJECTS",
+        "TEMPO_ALLOW_FUTURE_DATES",
+        "TEMPO_ALLOW_OTHER_AUTHORS",
+        "TEMPO_MAX_WORKLOG_HOURS",
+        "TEMPO_MAX_DAILY_HOURS",
+        "TEMPO_REGION",
+        "TEMPO_BASE_URL",
+        "JIRA_URL",
+    ),
+    private_dirs=("TEMPO_CONFIG_DIR",),
+    headers={
+        "X-Tempo-Token": "TEMPO_API_TOKEN",
+        "X-Jira-Email": "JIRA_EMAIL",
+        "X-Jira-Token": "JIRA_API_TOKEN",
+    },
+    required_headers=("X-Tempo-Token", "X-Jira-Email", "X-Jira-Token"),
 )
 
 EXCLUDED = {

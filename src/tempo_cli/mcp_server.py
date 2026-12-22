@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
@@ -305,6 +306,45 @@ async def run_cli(
     return Outcome(texts or ["(no output)"], done.returncode != 0)
 
 
+# ------------------------------------------------------------------------------- remote
+
+
+@dataclass(frozen=True)
+class Remote:
+    """How the HTTP server treats credentials: it never uses any that are stored on the server.
+
+    Each caller brings their own, or the tool is not offered. The commands get none of the
+    variables that start with ``prefixes``, except the harmless settings listed in ``keep``, and
+    an empty private directory in place of each of ``private_dirs``, where logins are stored.
+    """
+
+    prefixes: tuple[str, ...]
+    keep: tuple[str, ...]
+    private_dirs: tuple[str, ...]
+    local_only: tuple[str, ...] = ()  # commands that need something stored on the server
+    headers: Mapping[str, str] = field(default_factory=dict)  # HTTP header -> variable
+    required_headers: tuple[str, ...] = ()
+    # Google sign-in: the caller's own access token goes in this variable, with these scopes.
+    google_token_env: str | None = None
+    google_scopes: tuple[str, ...] = ()
+    google_scopes_read_only: tuple[str, ...] = ()
+
+    @property
+    def credentials(self) -> frozenset[str]:
+        """Every variable that must come from the caller before a command can run."""
+        needed = {self.headers[name] for name in self.required_headers}
+        return frozenset(needed | ({self.google_token_env} if self.google_token_env else set()))
+
+    def base_env(self, env: Mapping[str, str], settings: Mapping[str, str]) -> dict[str, str]:
+        clean = {
+            k: v
+            for k, v in env.items()
+            if not k.upper().startswith(self.prefixes) or k.upper() in self.keep
+        }
+        # requests would otherwise add the logins found in ~/.netrc.
+        return {**clean, **settings, "NETRC": os.devnull}
+
+
 # --------------------------------------------------------------------------- dispatcher
 
 
@@ -320,16 +360,24 @@ class Dispatcher:
         read_only_env: str | None = None,
         serial_reads: bool = False,
         timeout: float = 120,
+        remote: Remote | None = None,
+        remote_settings: Mapping[str, str] | None = None,
     ) -> None:
         import anyio
 
+        if remote:
+            tools = [t for t in tools if t.command not in remote.local_only]
         self.root = root
+        self.remote = remote
+        self.read_only = read_only
         self.tools = {t.name: t for t in tools if not read_only or t.access == "read"}
         self.catalog = tool_catalog(root, tools, read_only=read_only)
         self.serial_reads = serial_reads
         self.timeout = timeout
         # The secrets that protect the HTTP server are of no use to the commands.
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(f"{ENV_PREFIX}_MCP_")}
+        if remote:
+            self.env = remote.base_env(self.env, remote_settings or {})
         if read_only and read_only_env:
             self.env[read_only_env] = "1"
         # Clients may call tools in parallel. Writes go one at a time, so that duplicate and limit
@@ -337,7 +385,13 @@ class Dispatcher:
         self._lock = anyio.Lock()
         self._slots = anyio.CapacityLimiter(MAX_PARALLEL)
 
-    async def call(self, name: str, arguments: Mapping[str, Any]) -> Outcome:
+    async def call(
+        self,
+        name: str,
+        arguments: Mapping[str, Any],
+        credentials: Mapping[str, str] | None = None,
+    ) -> Outcome:
+        """Run a tool. ``credentials`` are the caller's own, and only for the remote server."""
         tool = self.tools.get(name)
         if tool is None:
             return _failure("unknownTool", f"Unknown tool: {name}")
@@ -345,9 +399,35 @@ class Dispatcher:
             argv, stdin = build_argv(tool, find_command(self.root, tool.command), arguments)
         except ArgumentError as exc:
             return _failure("invalidArgument", str(exc))
+        if self.remote and not self.remote.credentials <= set(credentials or {}):
+            return _failure(
+                "credentialsRequired",
+                "This server stores no credentials, and yours did not arrive with the request",
+                _credentials_hint(self.remote),
+            )
         writes = tool.access != "read"
         async with self._lock if writes or self.serial_reads else self._slots:
-            return await run_cli(argv, stdin, env=self.env, timeout=self.timeout, writes=writes)
+            if self.remote is None:
+                return await run_cli(argv, stdin, env=self.env, timeout=self.timeout, writes=writes)
+            # A new directory for each call: nothing passes from one caller to another.
+            with tempfile.TemporaryDirectory(
+                prefix=f"{PROG}-", ignore_cleanup_errors=True
+            ) as private:
+                env = {**self.env, **dict.fromkeys(self.remote.private_dirs, private)}
+                return await run_cli(
+                    argv,
+                    stdin,
+                    env={**env, **(credentials or {})},
+                    timeout=self.timeout,
+                    writes=writes,
+                )
+
+
+def _credentials_hint(remote: Remote) -> str:
+    if remote.google_token_env:
+        return "Connect again and sign in with your own Google account."
+    names = ", ".join(remote.required_headers)
+    return f"Set these HTTP headers, with your own tokens, in the settings of your client: {names}."
 
 
 # ------------------------------------------------------------------------- stdio server

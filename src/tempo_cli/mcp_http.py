@@ -1,8 +1,8 @@
 """``tempo mcp --http``: the same MCP tools over HTTP, for a remote server. Uses FastMCP.
 
-The tools act with the credentials of whoever set the server up, so anybody who can call them
-acts as that person. Hence the rule enforced here: without authentication the server only
-listens on this computer. Import this module lazily: ``fastmcp`` is an optional extra.
+Two rules are enforced. The server never uses credentials stored on it: each caller acts with
+their own (see ``Remote`` in ``mcp_server.py``). And without authentication it only listens on
+this computer. Import this module lazily: ``fastmcp`` is an optional extra.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from fastmcp import FastMCP
 from fastmcp.server.auth import AccessToken, AuthProvider, MultiAuth, TokenVerifier
 from fastmcp.server.auth.providers.github import GitHubProvider
 from fastmcp.server.auth.providers.google import GoogleProvider
+from fastmcp.server.dependencies import get_access_token, get_http_request
 from fastmcp.tools.base import Tool as FastMCPTool
 from fastmcp.tools.base import ToolResult
 from mcp.types import TextContent, ToolAnnotations
@@ -25,15 +26,17 @@ from pydantic import PrivateAttr
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from tempo_cli.mcp_server import ENV_PREFIX, PROG, Dispatcher
+from tempo_cli.mcp_server import ENV_PREFIX, PROG, Dispatcher, Remote
 
 PATH = "/mcp"
 MIN_TOKEN_LENGTH = 32
 TOKEN_CACHE_SECONDS = 300
+TOKEN_RENEWAL_SECONDS = 180  # renew Google tokens this long before they expire
 GOOGLE_SCOPES = ["openid", "https://www.googleapis.com/auth/userinfo.email"]
 REMOTE_NOTE = """\
-This server runs on a remote machine. Where these rules say "in a terminal", only its owner can do \
-that, on that machine.
+This is a remote server without stored logins: it acts only with the credentials of the person who \
+is connected. Where these rules mention a terminal, or signing in there, ask the user to check the \
+connection to this server in their application instead. Never ask for tokens.
 
 """
 
@@ -117,13 +120,24 @@ def is_loopback(host: str | None) -> bool:
         return False
 
 
-def check_exposure(settings: RemoteSettings, host: str) -> None:
+def check_exposure(settings: RemoteSettings, host: str, remote: Remote) -> None:
     """Refuse to serve without authentication anywhere but on this computer."""
+    if remote.google_token_env:
+        if settings.token:
+            raise RemoteConfigError(
+                f"{ENV_PREFIX}_MCP_TOKEN cannot be used here: a shared token does not say who is "
+                "calling. Each person must sign in with their own Google account"
+            )
+        if settings.oauth is None or settings.oauth.provider != "google":
+            raise RemoteConfigError(
+                f"Set {ENV_PREFIX}_MCP_OAUTH=google and its companions: each person signs in with "
+                "their own Google account, and the server acts only with that"
+            )
     if settings.authenticated or (is_loopback(host) and not settings.public_url):
         return
     raise RemoteConfigError(
-        "Refusing to serve without authentication: anybody who reaches this server could act as "
-        f"you. Set {ENV_PREFIX}_MCP_TOKEN, or {ENV_PREFIX}_MCP_OAUTH and its companions"
+        "Refusing to serve without authentication: anybody could use this server. "
+        f"Set {ENV_PREFIX}_MCP_TOKEN, or {ENV_PREFIX}_MCP_OAUTH and its companions"
     )
 
 
@@ -155,7 +169,7 @@ def github_user(claims: Mapping[str, Any]) -> set[str]:
     return {str(claims[key]).lower() for key in ("login", "sub") if claims.get(key)}
 
 
-class OwnerGoogle(GoogleProvider):
+class ListedGoogle(GoogleProvider):
     """Google sign-in, for the listed e-mail addresses only."""
 
     allowed_users: frozenset[str] = frozenset()
@@ -165,7 +179,7 @@ class OwnerGoogle(GoogleProvider):
         return access if access and google_user(access.claims or {}) & self.allowed_users else None
 
 
-class OwnerGitHub(GitHubProvider):
+class ListedGitHub(GitHubProvider):
     """GitHub sign-in, for the listed user names or numeric ids only."""
 
     allowed_users: frozenset[str] = frozenset()
@@ -178,7 +192,9 @@ class OwnerGitHub(GitHubProvider):
 PROVIDERS = ("google", "github")
 
 
-def build_auth(settings: RemoteSettings) -> AuthProvider | None:
+def build_auth(
+    settings: RemoteSettings, remote: Remote, *, read_only: bool = False
+) -> AuthProvider | None:
     if settings.oauth is None:
         return SecretVerifier(settings.token, []) if settings.token else None
     oauth = settings.oauth
@@ -188,11 +204,16 @@ def build_auth(settings: RemoteSettings) -> AuthProvider | None:
         "base_url": settings.public_url,
         "cache_ttl_seconds": TOKEN_CACHE_SECONDS,
     }
-    provider: OwnerGoogle | OwnerGitHub
+    provider: ListedGoogle | ListedGitHub
     if oauth.provider == "google":
-        provider = OwnerGoogle(required_scopes=GOOGLE_SCOPES, **common)
+        scopes = remote.google_scopes_read_only if read_only else remote.google_scopes
+        provider = ListedGoogle(
+            required_scopes=[*GOOGLE_SCOPES, *scopes],
+            token_expiry_threshold_seconds=TOKEN_RENEWAL_SECONDS,
+            **common,
+        )
     else:
-        provider = OwnerGitHub(required_scopes=["read:user"], **common)
+        provider = ListedGitHub(required_scopes=["read:user"], **common)
     provider.allowed_users = oauth.users
     if not settings.token:
         return provider
@@ -203,13 +224,29 @@ def build_auth(settings: RemoteSettings) -> AuthProvider | None:
 # -------------------------------------------------------------------------------- server
 
 
+def caller_credentials(remote: Remote) -> dict[str, str]:
+    """The credentials that came with the current request, as variables for the command."""
+    found: dict[str, str] = {}
+    if remote.headers:
+        headers = get_http_request().headers
+        found = {var: headers[name] for name, var in remote.headers.items() if headers.get(name)}
+    if remote.google_token_env:
+        access = get_access_token()
+        if access and google_user(access.claims):  # only a person who signed in with Google
+            found[remote.google_token_env] = access.token
+    return found
+
+
 class CliTool(FastMCPTool):
     """A FastMCP tool that hands its arguments to the dispatcher, which validates them."""
 
     _dispatcher: Dispatcher = PrivateAttr()
 
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
-        outcome = await self._dispatcher.call(self.name, arguments)
+        remote = self._dispatcher.remote
+        if remote is None:
+            raise RuntimeError("The HTTP server needs a dispatcher in remote mode")
+        outcome = await self._dispatcher.call(self.name, arguments, caller_credentials(remote))
         return ToolResult(
             content=[TextContent(type="text", text=t) for t in outcome.texts],
             is_error=outcome.is_error,
@@ -266,9 +303,10 @@ def serve_http(
 ) -> None:
     import anyio
 
-    server = build_http_server(
-        dispatcher, version=version, instructions=instructions, auth=build_auth(settings)
-    )
+    if dispatcher.remote is None:
+        raise RuntimeError("The HTTP server needs a dispatcher in remote mode")
+    auth = build_auth(settings, dispatcher.remote, read_only=dispatcher.read_only)
+    server = build_http_server(dispatcher, version=version, instructions=instructions, auth=auth)
 
     async def main() -> None:
         await server.run_http_async(
