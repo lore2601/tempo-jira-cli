@@ -17,6 +17,7 @@ htmlcov/
 # Secrets: never commit credentials
 credentials*.json
 .env
+*.env
 
 # Editors / OS
 .idea/
